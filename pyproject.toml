@@ -1,7 +1,7 @@
 [project]
 name = "is-assignment"
 version = "0.1.0"
-description = "Add your description here"
+description = "Clustering music by sound: fair three-algorithm benchmark and Streamlit app"
 readme = "README.md"
 authors = [
     { name = "kaiden-A", email = "amirikhwanfaisal@gmail.com" }
@@ -11,6 +11,8 @@ dependencies = [
     "matplotlib>=3.11.2",
     "pandas>=3.1.1",
     "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "streamlit>=1.69.0",
 ]
 
 [project.scripts]
@@ -24,4 +26,5 @@ build-backend = "uv_build"
 dev = [
     "ipykernel>=7.4.0",
     "nbconvert>=7.17.2",
+    "pytest>=9.2.0",
 ]

@@ -1,0 +1,44 @@
+{
+  "source_rows": 114000,
+  "unique_tracks": 89741,
+  "benchmark_rows": 20000,
+  "features": [
+    "danceability",
+    "energy",
+    "loudness",
+    "speechiness",
+    "acousticness",
+    "instrumentalness",
+    "liveness",
+    "valence",
+    "tempo",
+    "duration_min"
+  ],
+  "feature_labels": {
+    "danceability": "Danceability",
+    "energy": "Energy",
+    "loudness": "Loudness",
+    "speechiness": "Speechiness",
+    "acousticness": "Acousticness",
+    "instrumentalness": "Instrumentalness",
+    "liveness": "Liveness",
+    "valence": "Valence",
+    "tempo": "Tempo",
+    "duration_min": "Duration (min)"
+  },
+  "random_state": 42,
+  "sample_sha256": "b0aeb14f9d8858a406e501e5e336bda78df1248c7bd24438788e7aa7786bd03a",
+  "kmeans_k": 6,
+  "hierarchical_k": 6,
+  "dbscan": {
+    "eps": 2.0,
+    "min_samples": 10,
+    "selection_rule": "Highest full-sample silhouette among settings with at least two non-noise clusters; noise kept as its own label."
+  },
+  "pca_explained_variance_ratio": [
+    0.2876355094260651,
+    0.153649907716042
+  ],
+  "primary_metric_scope": "all benchmark rows; DBSCAN noise (-1) kept as its own label",
+  "secondary_metric_scope": "non-noise rows only; reported separately with its n"
+}

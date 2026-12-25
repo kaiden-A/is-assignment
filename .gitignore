@@ -8,3 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Test and notebook caches
+.pytest_cache/
+.ipynb_checkpoints/
