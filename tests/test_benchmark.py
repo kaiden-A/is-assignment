@@ -18,7 +18,9 @@ from is_assignment.config import (
     DBSCAN_GRID_PATH,
     FEATURES,
     KMEANS_SELECTION_PATH,
+    MODEL_DIR,
     MODEL_LABELS_PATH,
+    MODELS_PATH,
     PREPROCESSOR_PATH,
 )
 from is_assignment.data import feature_matrix, load_benchmark_sample, load_tracks, sample_tracks
@@ -38,13 +40,27 @@ def test_frozen_sample_is_exactly_the_shared_20k_sample() -> None:
 
 def test_saved_scaled_matrix_matches_raw_features_through_shared_scaler() -> None:
     sample = load_benchmark_sample()
-    preprocessor = joblib.load(ARTIFACTS_DIR / PREPROCESSOR_PATH.name)
+    preprocessor = joblib.load(PREPROCESSOR_PATH)
     scaled = np.load(ARTIFACTS_DIR / BENCHMARK_SCALED_PATH.name)
     assert preprocessor["features"] == FEATURES
     rebuilt = preprocessor["scaler"].transform(feature_matrix(sample).to_numpy())
     np.testing.assert_allclose(scaled, rebuilt, atol=1e-10, rtol=0)
     np.testing.assert_allclose(scaled.mean(axis=0), 0, atol=1e-10)
     np.testing.assert_allclose(scaled.std(axis=0), 1, atol=1e-10)
+
+
+def test_trained_models_live_in_the_dedicated_model_folder() -> None:
+    assert PREPROCESSOR_PATH.parent == MODEL_DIR
+    assert MODELS_PATH.parent == MODEL_DIR
+    assert PREPROCESSOR_PATH.exists()
+    assert MODELS_PATH.exists()
+    assert not (ARTIFACTS_DIR / PREPROCESSOR_PATH.name).exists()
+    assert not (ARTIFACTS_DIR / MODELS_PATH.name).exists()
+
+    models = joblib.load(MODELS_PATH)
+    assert set(["kmeans", "hierarchical", "dbscan"]).issubset(models)
+    preprocessor = joblib.load(PREPROCESSOR_PATH)
+    assert set(["scaler", "pca", "features"]).issubset(preprocessor)
 
 
 def test_results_table_scores_every_model_on_the_same_rows_and_features() -> None:

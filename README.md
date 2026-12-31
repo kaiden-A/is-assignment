@@ -1,6 +1,6 @@
 # Vibe Cluster — Clustering Music by Sound
 
-Unsupervised-learning assignment comparing **K-Means**, **Hierarchical (Ward)** and **DBSCAN** on the same Spotify audio-feature benchmark, plus a Streamlit app for trying the models and previewing the resulting playlist.
+Unsupervised-learning assignment comparing **K-Means**, **Hierarchical (Ward)** and **DBSCAN** on the same Spotify audio-feature benchmark, plus a Streamlit app for building playlists from seed songs or from a chosen sound profile.
 
 ## Fair comparison protocol
 
@@ -43,14 +43,16 @@ uv run streamlit run streamlit_app.py
 
 What it does:
 
-1. Inside the request form, pick 1–5 songs you like and choose K-Means, Hierarchical (Ward), DBSCAN, or **Compare all three**.
-2. Press **Get playlist**. Recommendations are only computed on this explicit submit; adjusting model, length, diversity or songs does not rebuild anything until you press it.
-3. The picked songs become a taste vector (mean of their scaled audio features); the model assigns it to a cluster and recommends same-cluster songs ranked by cosine similarity.
-4. Choose a recommended track to preview. Switching previews reuses the saved playlist without recalculating it, and plays through the **official Spotify embed** keyed by the row's `track_id`; **YouTube search** opens the full song.
+1. **Find by song** (seed-based): pick 1–5 songs you like and choose K-Means, Hierarchical (Ward), DBSCAN, or **Compare all three**. The picked songs become a taste vector (mean of their scaled audio features); the model assigns it to a cluster and recommends same-cluster songs ranked by cosine similarity.
+2. **Build a vibe** (feature-based): no seed song is needed. Pick a plain-language vibe: **Everyday mix** (library median), **High-voltage**, **Quiet focus**, **Feel-good groove**, **Warm acoustic**, **Long instrumental flow**, or **Spoken word & live** (K-Means cluster centers). Each choice is described in everyday words, with the training group's common genres as context. An optional collapsed expander lets advanced users fine-tune the ten exact training features; picking another vibe resets those sliders. The resulting raw profile goes through the frozen training `StandardScaler`, is assigned to the nearest real cluster centroid, and songs in that cluster are ranked by cosine similarity to the chosen profile. DBSCAN has no prediction step for new points, so it uses the nearest dense group and says so.
+3. **What your vibe means in the data** at the bottom of the vibe page translates the last submitted profile into all ten training features, showing each value, what it captures, the library median, the starting preset, and whether fine-tuning was used.
+4. Press **Get playlist** / **Build my playlist** to compute recommendations. Changing songs, vibes, fine-tune sliders, model, length or diversity does not rebuild anything until you press the button.
+5. Choose a recommended track to preview. Switching previews reuses the saved playlist without recalculating it, and plays through the **official Spotify embed** keyed by the row's `track_id`; **YouTube search** opens the full song.
+6. The two modes keep their own last submitted playlist when you switch between them.
 
 Playback notes:
 
-- The dataset has audio features, not audio files. The app does not download or store music.
+- The dataset has audio features, not audio files. The app does not download or store music. Audio-file upload matching is not part of this version.
 - Spotify embeds usually play a 30-second preview without login; availability depends on region and the track.
 - The YouTube button opens a search for the full song. A full in-app YouTube queue would need video-ID mapping and is intentionally not part of this version.
 - DBSCAN noise seeds fall back to the nearest real cluster; the app displays a warning. The app also notes when DBSCAN's 97.75% dominant cluster is being used.
@@ -59,14 +61,17 @@ Playback notes:
 
 ```text
 streamlit_app.py                  Root Streamlit entry point
+model/                            Fitted models and preprocessor (inference artifacts)
+  models.joblib                   K-Means, Ward and DBSCAN bundle
+  preprocessor.joblib             StandardScaler, plot PCA, feature order
 src/is_assignment/
-  config.py                       Paths, features, constants
+  config.py                       Paths, features, vibe controls, constants
   data.py                         Cleaning, frozen sample, shared preprocessor
   benchmark.py                    Fit/evaluate all models, build artifacts
-  recommend.py                    Taste-profile matching and ranking
+  recommend.py                    Seed-based and vibe-based matching logic
   playback.py                     Spotify embed / YouTube link helpers
   app.py                          Streamlit UI
-  artifacts/                      Generated benchmark sample, labels, metrics, models
+  artifacts/                      Generated benchmark sample, labels, metrics, profiles
   ML/                             Four executed notebooks
   dataset/dataset.csv             Source Spotify tracks dataset
 scripts/
@@ -74,6 +79,12 @@ scripts/
   execute_notebooks.py            Execute all notebooks in place
 tests/                            Benchmark, recommendation and app smoke tests
 ```
+
+## Model artifacts
+
+`model/models.joblib` stores the three fitted estimators plus fit timings and parameters. `model/preprocessor.joblib` is separate and stores the fitted `StandardScaler`, the 2D `PCA` (for plots only), the canonical feature order and the PCA explained-variance ratios.
+
+The estimators were fitted on scaled features, so they cannot consume a raw feature profile on their own. Both the seed path and the vibe path work in the scaled space; the vibe builder explicitly calls `preprocessor["scaler"].transform(...)` before assigning a cluster. `joblib` is used instead of a raw `.pkl` because it is scikit-learn's recommended persistence format and is efficient for estimators containing NumPy arrays. Like pickle, joblib files must only be loaded from trusted sources.
 
 ## Rebuild and verify
 
@@ -89,13 +100,17 @@ uv run python scripts/execute_notebooks.py
 uv run pytest -q
 ```
 
-Key artifacts are written to `src/is_assignment/artifacts/`:
+Benchmark data and result artifacts are written to `src/is_assignment/artifacts/`:
 
 - `benchmark_sample.csv` — frozen 20,000 rows
-- `benchmark_scaled.npy`, `preprocessor.joblib` — shared scaling / PCA
+- `benchmark_scaled.npy`, `benchmark_pca.npy` — shared scaled matrix and 2D plot coordinates
 - `model_labels.csv` — cluster label per model for each benchmark track
 - `benchmark_results.csv` — headline and non-noise metrics
 - `cluster_profiles.csv` — cluster sizes, profiles, top genres and labels
 - `kmeans_k_selection.csv`, `dbscan_grid.csv` — tuning evidence
-- `models.joblib` — fitted models
 - `benchmark_metadata.json` — sample hash, features, chosen settings
+
+Fitted model artifacts are written to `model/`:
+
+- `preprocessor.joblib` — shared `StandardScaler`, plot-only `PCA`, feature order
+- `models.joblib` — fitted K-Means, Ward and DBSCAN models

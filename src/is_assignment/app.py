@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 
 import pandas as pd
 import streamlit as st
@@ -13,6 +14,11 @@ from is_assignment.config import (
     FEATURE_LABELS,
     FEATURES,
     N_CLUSTERS,
+    VIBE_FEATURE_DATA_NOTES,
+    VIBE_FEATURE_GROUPS,
+    VIBE_FEATURE_HELP,
+    VIBE_FEATURE_LABELS,
+    VIBE_SLIDER_SPECS,
 )
 from is_assignment.playback import render_player
 from is_assignment.recommend import (
@@ -20,6 +26,7 @@ from is_assignment.recommend import (
     MODEL_NAMES,
     RecommendationEngine,
     RecommendationResult,
+    VibePreset,
 )
 
 MODEL_OPTIONS = {
@@ -34,6 +41,7 @@ MODEL_NOTES = {
     "dbscan": "Density model · finds its own groups + noise",
 }
 MODEL_SHORT = {"kmeans": "K-Means", "hierarchical": "Ward", "dbscan": "DBSCAN"}
+DISCOVERY_MODES = {"song": "Find by song", "vibe": "Build a vibe"}
 
 CSS = """
 <style>
@@ -58,8 +66,13 @@ CSS = """
     border-right: 1px solid var(--vc-line);
 }
 [data-testid="stSidebar"] .block-container { padding-top: 1.5rem; }
-.block-container { padding-top: 1.4rem; padding-bottom: 3rem; max-width: 1320px; }
-.vc-hero { padding: 1.4rem 0 1.7rem; border-bottom: 1px solid var(--vc-line); margin-bottom: 0.6rem; }
+.block-container { padding-top: 3.75rem; padding-bottom: 3rem; max-width: 1320px; }
+.vc-brand {
+    color: var(--vc-ink); font-size: 0.98rem; font-weight: 800; letter-spacing: -0.02em;
+    padding-top: 0.2rem;
+}
+.vc-brand span { color: var(--vc-muted); font-weight: 500; letter-spacing: 0.02em; }
+.vc-hero { padding: 1.25rem 0 1.7rem; border-bottom: 1px solid var(--vc-line); margin-bottom: 0.6rem; }
 .vc-kicker {
     color: var(--vc-accent); letter-spacing: 0.16em; text-transform: uppercase;
     font-size: 0.72rem; font-weight: 700;
@@ -100,6 +113,24 @@ CSS = """
     border: 1px dashed var(--vc-line); border-radius: 16px; padding: 1rem 1.15rem;
     color: var(--vc-muted); background: rgba(20, 25, 32, 0.45); font-size: 0.9rem;
 }
+.vc-group-title {
+    color: var(--vc-ink); font-size: 0.92rem; font-weight: 750; letter-spacing: 0.01em;
+    padding-bottom: 0.45rem; margin: 0.15rem 0 0.15rem 0; border-bottom: 1px solid var(--vc-line);
+}
+.vc-preset-card {
+    border-left: 2px solid var(--vc-accent); border-radius: 0 16px 16px 0;
+    padding: 0.8rem 1.05rem 0.85rem 1.05rem; margin: 0.35rem 0 0.9rem 0;
+    background: linear-gradient(90deg, rgba(143, 181, 232, 0.10), rgba(143, 181, 232, 0.01) 78%);
+}
+.vc-preset-name {
+    color: var(--vc-ink); font-family: Georgia, "Times New Roman", serif;
+    font-size: clamp(1.3rem, 2vw, 1.65rem); line-height: 1.15;
+}
+.vc-preset-desc { color: #D6DDE6; font-size: 0.95rem; line-height: 1.55; margin-top: 0.28rem; }
+.vc-preset-meta { color: var(--vc-muted); font-size: 0.8rem; line-height: 1.5; margin-top: 0.3rem; }
+@media (max-width: 720px) {
+    .vc-brand { padding-top: 0; }
+}
 [data-testid="stForm"] {
     border: 1px solid var(--vc-line); border-radius: 18px; padding: 1.05rem 1.2rem 1.15rem 1.2rem;
     background: rgba(15, 19, 24, 0.58);
@@ -127,22 +158,63 @@ def get_metadata() -> dict:
     return json.loads(BENCHMARK_METADATA_PATH.read_text(encoding="utf-8"))
 
 
-def render_hero(metadata: dict) -> None:
+def render_topbar() -> str:
+    brand_col, mode_col = st.columns([2.2, 1.25], gap="medium", vertical_alignment="center")
+    with brand_col:
+        st.markdown(
+            '<div class="vc-brand">Vibe Cluster <span>/ Music Discovery Lab</span></div>',
+            unsafe_allow_html=True,
+        )
+    with mode_col:
+        mode = st.segmented_control(
+            "Discovery mode",
+            options=list(DISCOVERY_MODES),
+            format_func=lambda key: DISCOVERY_MODES[key],
+            default="song",
+            key="discovery_mode",
+            required=True,
+            label_visibility="collapsed",
+            width="stretch",
+        )
+    return mode if mode in DISCOVERY_MODES else "song"
+
+
+def render_hero(metadata: dict, mode: str = "song") -> None:
+    if mode == "vibe":
+        kicker = "Build a vibe / Feature-first discovery"
+        title = "Shape a vibe.<br><em>Hear its playlist.</em>"
+        subtitle = (
+            "No seed song needed. Pick the feeling that fits your moment — from quiet focus "
+            "to feel-good groove — and the models build a playlist that sits close to it. "
+            "Fine-tune the exact sound only if you want to."
+        )
+        chips = [
+            f"{metadata['benchmark_rows']:,} songs",
+            f"{len(metadata['features'])} training features",
+            "No seed song needed",
+            "K-Means · Ward · DBSCAN",
+        ]
+    else:
+        kicker = "Find by song / Seed-based discovery"
+        title = "Pick a song.<br><em>Meet its sound-alikes.</em>"
+        subtitle = (
+            "Choose the songs you already love. Three clustering models group the library by "
+            "sound, then rank the closest matches to your taste. Preview the result right here."
+        )
+        chips = [
+            f"{metadata['benchmark_rows']:,} songs",
+            f"{len(metadata['features'])} audio features",
+            "K-Means · Ward · DBSCAN",
+            "Spotify previews · YouTube full songs",
+        ]
+    chip_html = "".join(f'<span class="vc-chip">{html.escape(chip)}</span>' for chip in chips)
     st.markdown(
         f"""
         <div class="vc-hero">
-            <div class="vc-kicker">Vibe Cluster / Music Discovery Lab</div>
-            <div class="vc-title">Pick a song.<br><em>Meet its sound-alikes.</em></div>
-            <div class="vc-sub">
-                Choose the songs you already love. Three clustering models group the library by
-                sound, then rank the closest matches to your taste. Preview the result right here.
-            </div>
-            <div class="vc-chips">
-                <span class="vc-chip">{metadata['benchmark_rows']:,} songs</span>
-                <span class="vc-chip">{len(metadata['features'])} audio features</span>
-                <span class="vc-chip">K-Means · Ward · DBSCAN</span>
-                <span class="vc-chip">Spotify previews · YouTube full songs</span>
-            </div>
+            <div class="vc-kicker">{html.escape(kicker)}</div>
+            <div class="vc-title">{title}</div>
+            <div class="vc-sub">{html.escape(subtitle)}</div>
+            <div class="vc-chips">{chip_html}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -180,6 +252,7 @@ def render_model_result(
     result: RecommendationResult,
     model_key: str,
     key_prefix: str,
+    exclude_seeds_note: bool = True,
 ) -> None:
     profile = engine.cluster_profile(model_key, result.cluster)
     library_size = len(engine.sample)
@@ -208,12 +281,13 @@ def render_model_result(
     if is_dbscan_dominant:
         st.info(
             f"DBSCAN placed {share_pct:.1f}% of the library in this one cluster. "
-            "The ranking below is still cosine similarity to your taste, so the top matches stay close to your seed."
+            "The ranking below is still cosine similarity to your chosen profile, so the top matches "
+            "stay close to what you asked for."
         )
 
     recs = result.recommendations
     if recs.empty:
-        st.warning("No other songs were available in this cluster. Try another seed song or model.")
+        st.warning("No songs were available in this cluster. Try another starting point or model.")
         return
 
     table = pd.DataFrame(
@@ -240,17 +314,20 @@ def render_model_result(
                 ),
                 "Match %": st.column_config.ProgressColumn(
                     "Match %",
-                    help="Cosine similarity to your taste profile, scaled to 0-100",
+                    help="Cosine similarity to your chosen profile, scaled to 0-100",
                     min_value=0,
                     max_value=100,
                     format="%.1f",
                 ),
             },
         )
-        st.caption(
-            "Match % ranks the cosine similarity between your taste profile and every song in the "
-            "selected cluster. The seed songs are excluded."
+        caption = (
+            "Match % ranks the cosine similarity between your chosen profile and every song in the "
+            "selected cluster."
         )
+        if exclude_seeds_note:
+            caption += " The seed songs are excluded."
+        st.caption(caption)
 
     with right:
         rec_by_index = recs.set_index("library_index")
@@ -279,6 +356,313 @@ def render_model_result(
                 "Values are standard deviations from the 20,000-song average. "
                 "Audio features only; genre labels are shown for context, not training."
             )
+
+
+def _vibe_slider_key(feature: str) -> str:
+    return f"vibe_slider_{feature}"
+
+
+def _apply_vibe_preset() -> None:
+    """Load a preset's values into the vibe sliders before the next rerun."""
+    engine = get_engine()
+    preset_key = st.session_state.get("vibe_preset")
+    if not isinstance(preset_key, str):
+        return
+    try:
+        values = engine.vibe_preset_values(preset_key)
+    except ValueError:
+        return
+    for feature, value in values.items():
+        st.session_state[_vibe_slider_key(feature)] = float(value)
+
+
+def _ensure_vibe_state(engine: RecommendationEngine) -> None:
+    valid_keys = {preset.key for preset in engine.vibe_presets()}
+    reset_sliders = False
+    if st.session_state.get("vibe_preset") not in valid_keys:
+        st.session_state["vibe_preset"] = engine.default_vibe_preset_key()
+        reset_sliders = True
+    sliders_missing = any(
+        _vibe_slider_key(feature) not in st.session_state for feature in FEATURES
+    )
+    if reset_sliders or sliders_missing:
+        values = engine.vibe_preset_values(st.session_state["vibe_preset"])
+        for feature, value in values.items():
+            st.session_state[_vibe_slider_key(feature)] = float(value)
+
+
+def render_vibe_preset_selector(engine: RecommendationEngine) -> VibePreset:
+    _ensure_vibe_state(engine)
+    section_header("01", "Pick a vibe")
+    presets = engine.vibe_presets()
+    by_key = {preset.key: preset for preset in presets}
+    st.pills(
+        "Pick a vibe",
+        options=[preset.key for preset in presets],
+        format_func=lambda key: by_key[key].label,
+        selection_mode="single",
+        required=True,
+        key="vibe_preset",
+        on_change=_apply_vibe_preset,
+        label_visibility="collapsed",
+        width="stretch",
+    )
+    preset = by_key[st.session_state["vibe_preset"]]
+    plain_genres = re.sub(r"\s*\(\d+(?:\.\d+)?%\)", "", preset.top_genres)
+    genres_html = (
+        f'<div class="vc-preset-meta">Common genres in this training group: '
+        f"{html.escape(plain_genres)}</div>"
+        if plain_genres
+        else ""
+    )
+    st.markdown(
+        f"""
+        <div class="vc-preset-card">
+            <div class="vc-preset-name">{html.escape(preset.label)}</div>
+            <div class="vc-preset-desc">{html.escape(preset.description)}</div>
+            {genres_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Pick the feeling that sounds closest to what you want. You do not need to know any "
+        "numbers, but you can fine-tune the exact training features lower down if you want to."
+    )
+    return preset
+
+
+def _format_vibe_value(feature: str, value: float) -> str:
+    return VIBE_SLIDER_SPECS[feature]["format"] % float(value)
+
+
+def render_vibe_summary(engine: RecommendationEngine, request: dict) -> None:
+    try:
+        preset = engine.vibe_preset(str(request.get("preset_key", "")))
+    except ValueError:
+        preset = None
+
+    pills = []
+    if preset is not None:
+        pills.append(
+            f'<span class="vc-pill">Based on <b>{html.escape(preset.label)}</b></span>'
+        )
+    if request.get("customized"):
+        pills.append('<span class="vc-pill"><b>Fine-tuned</b> with exact features</span>')
+    st.markdown(f'<div class="vc-pills">{"".join(pills)}</div>', unsafe_allow_html=True)
+    st.caption(
+        "Change the vibe or playlist settings and press Build my playlist to update. "
+        "The exact translation into training data is at the bottom of the page."
+    )
+
+
+def render_vibe_form() -> tuple[bool, dict[str, float], str, int, bool]:
+    with st.form("vibe_request", clear_on_submit=False, border=True):
+        section_header("02", "Playlist settings")
+        control_model, control_length, control_diversity = st.columns(
+            [1.35, 1.1, 1.0], gap="large", vertical_alignment="bottom"
+        )
+        with control_model:
+            model_choice = st.selectbox(
+                "Clustering model",
+                options=list(MODEL_OPTIONS),
+                format_func=lambda key: MODEL_OPTIONS[key],
+                index=0,
+                key="vibe_model",
+                help="K-Means and Ward use six clusters. DBSCAN finds dense groups and flags outliers.",
+            )
+        with control_length:
+            top_n = st.slider(
+                "Playlist length",
+                min_value=5,
+                max_value=20,
+                value=10,
+                step=1,
+                key="vibe_length",
+            )
+        with control_diversity:
+            diversify = st.toggle(
+                "Limit to 2 songs per artist",
+                value=True,
+                key="vibe_diversify",
+                help="Keeps the playlist varied. Any remaining slots are filled with the next closest unique songs.",
+            )
+        if model_choice == "all":
+            st.caption(
+                "Compare all three: your vibe profile is sent to each model and gets its own playlist tab."
+            )
+        else:
+            st.caption(MODEL_NOTES[model_choice])
+
+        with st.expander("03 · Fine-tune the exact features (optional)", expanded=False):
+            st.caption(
+                "You do not need to touch this. These are the ten training features the models "
+                "actually see. Changing any slider overrides the selected vibe's starting values; "
+                "picking another vibe above resets them."
+            )
+            columns = st.columns(len(VIBE_FEATURE_GROUPS), gap="large")
+            vibe_values: dict[str, float] = {}
+            for column, (group_title, group_features) in zip(columns, VIBE_FEATURE_GROUPS):
+                with column:
+                    st.markdown(
+                        f'<div class="vc-group-title">{html.escape(group_title)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    for feature in group_features:
+                        spec = VIBE_SLIDER_SPECS[feature]
+                        vibe_values[feature] = st.slider(
+                            VIBE_FEATURE_LABELS[feature],
+                            min_value=float(spec["min"]),
+                            max_value=float(spec["max"]),
+                            step=float(spec["step"]),
+                            key=_vibe_slider_key(feature),
+                            help=VIBE_FEATURE_HELP[feature],
+                            format=spec["format"],
+                        )
+
+        submit_left, submit_mid, submit_right = st.columns([1.3, 1, 1.3])
+        with submit_mid:
+            submitted = st.form_submit_button(
+                "Build my playlist",
+                type="primary",
+                width="stretch",
+            )
+        st.caption(
+            "Changing the vibe or any setting does not rebuild your playlist. "
+            "Press Build my playlist when it feels right."
+        )
+
+    ordered_values = {feature: float(vibe_values[feature]) for feature in FEATURES}
+    return submitted, ordered_values, model_choice, int(top_n), bool(diversify)
+
+
+def render_vibe_page(engine: RecommendationEngine, metadata: dict) -> None:
+    render_hero(metadata, mode="vibe")
+    render_vibe_preset_selector(engine)
+    submitted, vibe_values, model_choice, top_n, diversify = render_vibe_form()
+
+    if submitted:
+        model_keys = MODEL_KEYS if model_choice == "all" else [model_choice]
+        with st.spinner("Building your playlist..."):
+            results = {
+                key: engine.recommend_by_features(
+                    vibe_values,
+                    key,
+                    top_n=top_n,
+                    max_per_artist=2,
+                    diversify=diversify,
+                )
+                for key in model_keys
+            }
+        preset_key = st.session_state.get("vibe_preset")
+        try:
+            baseline = engine.vibe_preset_values(str(preset_key))
+            customized = any(
+                abs(vibe_values[feature] - baseline[feature]) > 1e-9 for feature in FEATURES
+            )
+        except ValueError:
+            preset_key = None
+            customized = True
+        st.session_state["last_vibe_request"] = {
+            "features": vibe_values,
+            "preset_key": preset_key,
+            "customized": customized,
+            "model_choice": model_choice,
+            "top_n": top_n,
+            "diversify": diversify,
+        }
+        st.session_state["last_vibe_results"] = results
+
+    section_header("04", "Your playlist")
+    request = st.session_state.get("last_vibe_request")
+    results = st.session_state.get("last_vibe_results", {})
+    if request is None:
+        st.markdown(
+            '<div class="vc-empty">Pick a vibe and press <b>Build my playlist</b>. '
+            "Your recommendations and preview player will appear here.</div>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    st.caption("Showing your last submitted vibe.")
+    render_vibe_summary(engine, request)
+    if request["model_choice"] == "all":
+        tabs = st.tabs([MODEL_SHORT[key] for key in MODEL_KEYS])
+        for tab, model_key in zip(tabs, MODEL_KEYS):
+            with tab:
+                render_model_result(
+                    engine,
+                    results[model_key],
+                    model_key,
+                    key_prefix="vibe_compare",
+                    exclude_seeds_note=False,
+                )
+    else:
+        model_key = request["model_choice"]
+        render_model_result(
+            engine,
+            results[model_key],
+            model_key,
+            key_prefix="vibe_single",
+            exclude_seeds_note=False,
+        )
+
+
+def render_vibe_data_breakdown(engine: RecommendationEngine) -> None:
+    """Show, at the bottom of the page, how the chosen vibe maps to training data."""
+    section_header("05", "What your vibe means in the data")
+    request = st.session_state.get("last_vibe_request")
+    if request is None:
+        st.markdown(
+            '<div class="vc-empty">Build a playlist above and this table will show how your '
+            "plain-language vibe becomes the ten training features.</div>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    try:
+        preset = engine.vibe_preset(str(request.get("preset_key", "")))
+    except ValueError:
+        preset = None
+
+    median = engine.sample[FEATURES].median()
+    rows = []
+    for feature in FEATURES:
+        rows.append(
+            {
+                "Training feature": VIBE_FEATURE_LABELS[feature],
+                "What it captures": VIBE_FEATURE_DATA_NOTES[feature],
+                "Your value": _format_vibe_value(feature, request["features"][feature]),
+                "Library median": _format_vibe_value(feature, float(median[feature])),
+            }
+        )
+    table = pd.DataFrame(rows)
+
+    if preset is not None:
+        summary = (
+            f"**Starting point:** {preset.label} — {preset.source} "
+            f'("{preset.cluster_label}").'
+        )
+    else:
+        summary = "**Starting point:** a custom profile."
+    if request.get("customized"):
+        summary += " Some values were changed with the optional fine-tune sliders."
+    else:
+        summary += " No exact-feature sliders were changed."
+    st.markdown(summary)
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch",
+        height=44 + 35 * len(table),
+    )
+    st.caption(
+        "These are the ten raw values that enter the model. Library median is the raw middle "
+        "value of the training sample, shown for context; preset values are rounded to slider "
+        "steps. Before clustering, each value is standardized with the frozen training scaler "
+        "(mean 0, spread 1), then songs in the assigned cluster are ranked by cosine similarity "
+        "to this profile."
+    )
 
 
 def render_benchmark(engine: RecommendationEngine, metadata: dict) -> None:
@@ -337,22 +721,11 @@ def render_benchmark(engine: RecommendationEngine, metadata: dict) -> None:
         )
 
 
-def main() -> None:
-    st.set_page_config(
-        page_title="Vibe Cluster — Find your next favourite song",
-        page_icon="🎧",
-        layout="wide",
-        initial_sidebar_state="collapsed",
-    )
-    st.markdown(CSS, unsafe_allow_html=True)
-
-    engine = get_engine()
-    metadata = get_metadata()
+def render_song_page(engine: RecommendationEngine, metadata: dict) -> None:
+    render_hero(metadata, mode="song")
 
     if "seed_songs" not in st.session_state:
         st.session_state["seed_songs"] = [engine.default_seed_index()]
-
-    render_hero(metadata)
 
     with st.form("playlist_request", clear_on_submit=False, border=True):
         section_header("01", "Tune the experiment")
@@ -472,20 +845,31 @@ def main() -> None:
                 key_prefix="single",
             )
 
-    section_header("04", "Under the hood")
-    render_benchmark(engine, metadata)
 
+def render_notes(mode: str) -> None:
     notes_left, notes_right = st.columns(2, gap="large")
     with notes_left:
-        with st.expander("How matching works", expanded=False):
-            st.markdown(
-                """
-                1. Your picked songs become one **taste vector** (the average of their scaled audio features).
-                2. The model assigns that vector to a **cluster** (DBSCAN falls back to the nearest real cluster if needed).
-                3. Songs in the same cluster are ranked by **cosine similarity** to your taste vector.
-                4. Exact duplicate titles by the same artist, and the songs you picked, are removed.
-                """
-            )
+        if mode == "vibe":
+            with st.expander("How vibe matching works", expanded=False):
+                st.markdown(
+                    """
+                    1. Pick a vibe in plain language. Each starting point is a K-Means cluster center (or the library median) from the training data.
+                    2. Optionally fine-tune the ten exact training features. Any change overrides the selected vibe's starting values.
+                    3. The resulting raw profile is converted with the frozen training `StandardScaler` to the same scale the models were fitted on.
+                    4. Your profile is assigned to the **nearest real cluster centroid** (DBSCAN has no prediction step, so it uses the nearest dense group).
+                    5. Songs in that cluster are ranked by **cosine similarity** to your chosen vibe profile; duplicate titles by the same artist are removed.
+                    """
+                )
+        else:
+            with st.expander("How matching works", expanded=False):
+                st.markdown(
+                    """
+                    1. Your picked songs become one **taste vector** (the average of their scaled audio features).
+                    2. The model assigns that vector to a **cluster** (DBSCAN falls back to the nearest real cluster if needed).
+                    3. Songs in the same cluster are ranked by **cosine similarity** to your taste vector.
+                    4. Exact duplicate titles by the same artist, and the songs you picked, are removed.
+                    """
+                )
     with notes_right:
         with st.expander("About the playback", expanded=False):
             st.markdown(
@@ -495,6 +879,32 @@ def main() -> None:
                 full song. No music is downloaded or stored by this app.
                 """
             )
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Vibe Cluster — Find your next favourite song",
+        page_icon="🎧",
+        layout="wide",
+        initial_sidebar_state="collapsed",
+    )
+    st.markdown(CSS, unsafe_allow_html=True)
+
+    engine = get_engine()
+    metadata = get_metadata()
+    mode = render_topbar()
+
+    if mode == "vibe":
+        render_vibe_page(engine, metadata)
+        render_vibe_data_breakdown(engine)
+        section_header("06", "Under the hood")
+        render_benchmark(engine, metadata)
+    else:
+        render_song_page(engine, metadata)
+        section_header("04", "Under the hood")
+        render_benchmark(engine, metadata)
+
+    render_notes(mode)
 
     st.markdown(
         '<div class="vc-footer">Vibe Cluster · Streamlit demo for the three-algorithm clustering comparison. '

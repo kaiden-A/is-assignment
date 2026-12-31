@@ -36,6 +36,7 @@ from .config import (
     FEATURES,
     KMEANS_K_RANGE,
     KMEANS_SELECTION_PATH,
+    MODEL_DIR,
     MODEL_LABELS_PATH,
     MODELS_PATH,
     N_CLUSTERS,
@@ -306,17 +307,21 @@ def _checksum_ids(ids: pd.Series) -> str:
 def build_benchmark_artifacts(
     artifacts_dir: str | Path = ARTIFACTS_DIR,
     data_path: str | Path | None = None,
+    model_dir: str | Path = MODEL_DIR,
 ) -> dict[str, Any]:
     """Build every artifact used by the notebooks and the Streamlit app."""
     artifacts = Path(artifacts_dir)
     artifacts.mkdir(parents=True, exist_ok=True)
+    models_dir = Path(model_dir)
+    models_dir.mkdir(parents=True, exist_ok=True)
 
     tracks = load_tracks(data_path) if data_path is not None else load_tracks()
     sample = sample_tracks(tracks, n=BENCHMARK_N, random_state=RANDOM_STATE)
     raw_features = feature_matrix(sample)
     scaler, pca, X_scaled, X_pca = fit_preprocessor(raw_features)
 
-    # Persist the frozen sample and preprocessor.
+    # Persist the frozen benchmark data in artifacts/ and the fitted
+    # preprocessor in model/.
     sample.to_csv(artifacts / BENCHMARK_SAMPLE_PATH.name, index=False)
     np.save(artifacts / BENCHMARK_SCALED_PATH.name, X_scaled)
     np.save(artifacts / BENCHMARK_PCA_PATH.name, X_pca)
@@ -327,7 +332,7 @@ def build_benchmark_artifacts(
             "features": list(FEATURES),
             "explained_variance_ratio": pca.explained_variance_ratio_.tolist(),
         },
-        artifacts / PREPROCESSOR_PATH.name,
+        models_dir / PREPROCESSOR_PATH.name,
     )
 
     # K-Means: inspect K=2..10, then fit the agreed K=6 for the comparison.
@@ -398,7 +403,7 @@ def build_benchmark_artifacts(
             "fit_seconds": timings,
             "parameters": parameters,
         },
-        artifacts / MODELS_PATH.name,
+        models_dir / MODELS_PATH.name,
     )
 
     source_path = Path(data_path) if data_path is not None else DEFAULT_DATA_PATH
@@ -440,6 +445,7 @@ def build_benchmark_artifacts(
 def main() -> None:
     built = build_benchmark_artifacts()
     print("Benchmark artifacts written to:", ARTIFACTS_DIR)
+    print("Model artifacts written to:", MODEL_DIR)
     print(
         built["results"][
             [
