@@ -5,7 +5,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from is_assignment.config import FEATURES, VIBE_SLIDER_SPECS
+from is_assignment.config import (
+    FEATURES,
+    VIBE_FEATURE_SCALES,
+    VIBE_LEVEL_QUANTILE_OVERRIDES,
+    VIBE_LEVEL_QUANTILES,
+    VIBE_VALUE_SPECS,
+)
 from is_assignment.playback import spotify_embed_url, spotify_track_url, youtube_search_url
 from is_assignment.recommend import MODEL_KEYS, RecommendationEngine
 
@@ -72,84 +78,79 @@ def test_empty_or_invalid_input_raises(engine: RecommendationEngine) -> None:
         engine.recommend([len(engine.sample) + 5], "kmeans")
 
 
-def test_vibe_presets_come_from_the_training_data_and_fit_the_sliders(
+def test_vibe_levels_map_to_training_percentiles_and_clean_steps(
     engine: RecommendationEngine,
 ) -> None:
-    presets = engine.vibe_presets()
-    assert presets[0].key == engine.default_vibe_preset_key() == "median"
-    assert presets[0].label == "Everyday mix"
-    assert len(presets) == 7
-    assert len({preset.key for preset in presets}) == len(presets)
-    assert len({preset.label for preset in presets}) == len(presets)
-    assert "Quiet focus" in {preset.label for preset in presets}
-    assert {preset.label for preset in presets} == {
-        "Everyday mix",
-        "High-voltage",
-        "Quiet focus",
-        "Feel-good groove",
-        "Warm acoustic",
-        "Long instrumental flow",
-        "Spoken word & live",
-    }
+    assert VIBE_LEVEL_QUANTILES == [0.01, 0.25, 0.50, 0.75, 0.99]
+    assert set(VIBE_FEATURE_SCALES) == set(FEATURES)
+    for scale in VIBE_FEATURE_SCALES.values():
+        assert pretty_nonempty(scale["label"])
+        assert len(scale["levels"]) == 5
+        assert all(pretty_nonempty(word) for word in scale["levels"])
 
-    for preset in presets:
-        assert preset.description
-        assert preset.source
-        assert preset.cluster_label
-        assert list(preset.values) == FEATURES
-        for feature, value in preset.values.items():
-            spec = VIBE_SLIDER_SPECS[feature]
+    raw = engine.sample[FEATURES].astype(float)
+    mapped = [engine.vibe_level_values(level) for level in range(1, 6)]
+    assert set(VIBE_LEVEL_QUANTILE_OVERRIDES) == {"instrumentalness", "speechiness"}
+    for level in range(1, 6):
+        assert list(mapped[level - 1]) == FEATURES
+
+    for feature in FEATURES:
+        quantiles = VIBE_LEVEL_QUANTILE_OVERRIDES.get(feature, VIBE_LEVEL_QUANTILES)
+        assert len(quantiles) == 5
+        thresholds = raw[feature].quantile(quantiles).tolist()
+        spec = VIBE_VALUE_SPECS[feature]
+        for level, threshold in enumerate(thresholds, start=1):
+            value = mapped[level - 1][feature]
             assert spec["min"] <= value <= spec["max"]
+            assert abs(value - float(threshold)) <= spec["step"] / 2 + 1e-9
 
-    quiet_focus = engine.vibe_preset("kmeans:1")
-    assert quiet_focus.label == "Quiet focus"
-    assert quiet_focus.source == "K-Means cluster 1 center"
-    assert quiet_focus.cluster_label == "Instrumental, acoustic, quiet"
-    assert "sleep" in quiet_focus.top_genres
-
-    median = engine.sample[FEATURES].median()
-    for feature, value in engine.vibe_preset_values("median").items():
-        step = VIBE_SLIDER_SPECS[feature]["step"]
-        assert abs(value - float(median[feature])) <= step / 2 + 1e-9
-
-    kmeans_profiles = engine.profiles[engine.profiles["model"] == "kmeans"]
-    for _, row in kmeans_profiles.iterrows():
-        preset = engine.vibe_preset(f"kmeans:{int(row['cluster'])}")
-        for feature in FEATURES:
-            step = VIBE_SLIDER_SPECS[feature]["step"]
-            assert abs(preset.values[feature] - float(row[f"mean_{feature}"])) <= step / 2 + 1e-9
+        # Every step on every feature lands on a strictly higher raw value,
+        # including the sparse features with wider percentile spacing.
+        feature_values = [mapped[level][feature] for level in range(5)]
+        assert all(
+            lower < higher for lower, higher in zip(feature_values, feature_values[1:])
+        )
 
 
-def test_vibe_from_each_kmeans_center_recommends_that_cluster(
+def pretty_nonempty(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def test_features_from_vibe_levels_uses_each_features_own_level(
     engine: RecommendationEngine,
 ) -> None:
-    clusters = sorted(
-        int(value)
-        for value in engine.profiles.loc[engine.profiles["model"] == "kmeans", "cluster"]
-    )
-    for cluster in clusters:
-        values = engine.vibe_preset_values(f"kmeans:{cluster}")
-        result = engine.recommend_by_features(values, "kmeans", top_n=10, diversify=True)
-        recs = result.recommendations
+    levels = {
+        "valence": 5,
+        "energy": 4,
+        "danceability": 3,
+        "tempo": 2,
+        "loudness": 1,
+        "acousticness": 5,
+        "instrumentalness": 4,
+        "speechiness": 2,
+        "liveness": 3,
+        "duration_min": 1,
+    }
+    values = engine.features_from_vibe_levels(levels)
+    assert list(values) == FEATURES
+    for feature, level in levels.items():
+        assert values[feature] == engine.vibe_level_values(level)[feature]
 
-        assert result.cluster == cluster
-        assert result.fallback_used is False
-        assert len(recs) == 10
-        assert recs["library_index"].is_unique
-        assert recs["similarity"].is_monotonic_decreasing
-        assert (recs["cluster"] == cluster).all()
-        assert recs["artists"].value_counts().max() <= 2 or len(recs) < 10
+    ordered_levels = [levels[feature] for feature in FEATURES]
+    assert engine.features_from_vibe_levels(ordered_levels) == values
 
 
 @pytest.mark.parametrize("model_key", MODEL_KEYS)
-def test_vibe_search_works_for_every_model(
+def test_vibe_from_middle_levels_works_for_every_model(
     engine: RecommendationEngine, model_key: str
 ) -> None:
-    values = engine.vibe_preset_values("kmeans:2")
-    result = engine.recommend_by_features(values, model_key, top_n=7)
+    levels = {feature: 3 for feature in FEATURES}
+    values = engine.features_from_vibe_levels(levels)
+    result = engine.recommend_by_features(values, model_key, top_n=7, diversify=True)
     recs = result.recommendations
 
     assert len(recs) == 7
+    assert recs["library_index"].is_unique
     assert recs["similarity"].is_monotonic_decreasing
     assert (recs["cluster"] == result.cluster).all()
     assert result.cluster != -1
@@ -158,10 +159,39 @@ def test_vibe_search_works_for_every_model(
         assert "nearest dense group" in result.fallback_reason
 
 
+def test_spoken_word_extremes_land_in_the_spoken_word_cluster(
+    engine: RecommendationEngine,
+) -> None:
+    levels = {
+        "valence": 3,
+        "energy": 2,
+        "danceability": 1,
+        "tempo": 2,
+        "loudness": 2,
+        "acousticness": 4,
+        "instrumentalness": 5,
+        "speechiness": 5,
+        "liveness": 4,
+        "duration_min": 3,
+    }
+    values = engine.features_from_vibe_levels(levels)
+    assert values["speechiness"] == engine.vibe_level_values(5)["speechiness"]
+    assert values["speechiness"] > 0.7
+
+    result = engine.recommend_by_features(values, "kmeans", top_n=10)
+    assert result.cluster == 5
+    assert "Spoken-word" in result.cluster_label
+    assert result.fallback_used is False
+    assert len(result.recommendations) == 10
+    assert result.recommendations["similarity"].is_monotonic_decreasing
+    assert (result.recommendations["cluster"] == 5).all()
+
+
 def test_vibe_scaling_uses_the_frozen_preprocessor(
     engine: RecommendationEngine,
 ) -> None:
-    values = engine.vibe_preset_values("kmeans:1")
+    levels = {feature: (index % 5) + 1 for index, feature in enumerate(FEATURES)}
+    values = engine.features_from_vibe_levels(levels)
     ordered = [values[feature] for feature in FEATURES]
     expected = engine.preprocessor["scaler"].transform(np.asarray([ordered])).ravel()
 
@@ -175,19 +205,30 @@ def test_vibe_scaling_uses_the_frozen_preprocessor(
     assert len(result.recommendations) == 5
 
 
-def test_vibe_input_validation(engine: RecommendationEngine) -> None:
+def test_vibe_levels_and_feature_input_validation(engine: RecommendationEngine) -> None:
+    with pytest.raises(ValueError, match="Missing vibe levels"):
+        engine.features_from_vibe_levels({"valence": 3})
+    with pytest.raises(ValueError, match="Expected 10 vibe levels"):
+        engine.features_from_vibe_levels([3] * 9)
+    with pytest.raises(ValueError, match="must be between 1 and 5"):
+        engine.vibe_level_values(0)
+    with pytest.raises(ValueError, match="must be between 1 and 5"):
+        engine.features_from_vibe_levels({feature: 6 for feature in FEATURES})
+    with pytest.raises(ValueError, match="integer from 1 to 5"):
+        bad_levels = {feature: 3 for feature in FEATURES}
+        bad_levels["energy"] = 2.5
+        engine.features_from_vibe_levels(bad_levels)
+
     with pytest.raises(ValueError, match="Missing training features"):
         engine.recommend_by_features({"energy": 0.5}, "kmeans")
     with pytest.raises(ValueError, match="Expected 10 raw feature values"):
         engine.recommend_by_features([0.5] * 9, "kmeans")
     with pytest.raises(ValueError, match="finite"):
-        bad = engine.vibe_preset_values("median")
+        bad = engine.vibe_level_values(3)
         bad["energy"] = float("nan")
         engine.recommend_by_features(bad, "kmeans")
     with pytest.raises(ValueError, match="Unknown model key"):
-        engine.recommend_by_features(engine.vibe_preset_values("median"), "nope")
-    with pytest.raises(ValueError, match="Unknown vibe preset"):
-        engine.vibe_preset_values("nope")
+        engine.recommend_by_features(engine.vibe_level_values(3), "nope")
 
 
 def test_playback_links_are_official_embeds_and_search_links() -> None:

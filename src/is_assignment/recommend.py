@@ -22,9 +22,9 @@ from .config import (
     MODEL_DIR,
     MODEL_LABELS_PATH,
     PREPROCESSOR_PATH,
-    VIBE_MEDIAN_COPY,
-    VIBE_PRESET_COPY,
-    VIBE_SLIDER_SPECS,
+    VIBE_LEVEL_QUANTILE_OVERRIDES,
+    VIBE_LEVEL_QUANTILES,
+    VIBE_VALUE_SPECS,
 )
 
 MODEL_KEYS = ["kmeans", "hierarchical", "dbscan"]
@@ -45,19 +45,6 @@ class RecommendationResult:
     fallback_used: bool
     fallback_reason: str
     recommendations: pd.DataFrame
-
-
-@dataclass(frozen=True)
-class VibePreset:
-    """A plain-language starting point and the training values behind it."""
-
-    key: str
-    label: str
-    description: str
-    source: str
-    cluster_label: str
-    top_genres: str
-    values: dict[str, float]
 
 
 class RecommendationEngine:
@@ -95,8 +82,7 @@ class RecommendationEngine:
             self._centroids[model_key] = centroids
         for _, row in self.profiles.iterrows():
             self._cluster_profiles[(row["model"], int(row["cluster"]))] = row.to_dict()
-        self._vibe_presets = self._build_vibe_presets()
-        self._vibe_presets_by_key = {preset.key: preset for preset in self._vibe_presets}
+        self._vibe_level_values = self._build_vibe_level_values()
 
     def track_label(self, index: int) -> str:
         row = self.sample.iloc[int(index)]
@@ -116,75 +102,75 @@ class RecommendationEngine:
         return int(clusters[int(np.argmin(distances))])
 
     @staticmethod
-    def _snap_to_slider(feature: str, value: float) -> float:
-        spec = VIBE_SLIDER_SPECS[feature]
+    def _snap_to_step(feature: str, value: float) -> float:
+        spec = VIBE_VALUE_SPECS[feature]
         step = float(spec["step"])
         low = float(spec["min"])
         high = float(spec["max"])
         snapped = low + round((float(value) - low) / step) * step
         return round(float(np.clip(snapped, low, high)), 2)
 
-    def _build_vibe_presets(self) -> list[VibePreset]:
-        """Build the median preset and one starting point per K-Means cluster."""
+    def _build_vibe_level_values(self) -> dict[int, dict[str, float]]:
+        """Map each 1-5 level to a percentile of the training distribution."""
         raw = self.sample[FEATURES].astype(float)
-        median = raw.median()
-        presets = [
-            VibePreset(
-                key="median",
-                label=VIBE_MEDIAN_COPY[0],
-                description=VIBE_MEDIAN_COPY[1],
-                source=f"Library median of the {len(self.sample):,} training songs",
-                cluster_label="Library median",
-                top_genres="",
-                values={
-                    feature: self._snap_to_slider(feature, float(median[feature]))
-                    for feature in FEATURES
-                },
-            )
-        ]
-
-        kmeans = self.profiles[
-            (self.profiles["model"] == "kmeans") & (~self.profiles["is_noise"].astype(bool))
-        ].sort_values("cluster")
-        for number, (_, row) in enumerate(kmeans.iterrows(), start=1):
-            cluster_label = str(row["cluster_label"])
-            friendly_label, friendly_description = VIBE_PRESET_COPY.get(
-                cluster_label,
-                (f"Vibe {number}", "A starting point from the training data."),
-            )
-            presets.append(
-                VibePreset(
-                    key=f"kmeans:{int(row['cluster'])}",
-                    label=friendly_label,
-                    description=friendly_description,
-                    source=f"K-Means cluster {int(row['cluster'])} center",
-                    cluster_label=cluster_label,
-                    top_genres=str(row["top_genres"]),
-                    values={
-                        feature: self._snap_to_slider(feature, float(row[f"mean_{feature}"]))
-                        for feature in FEATURES
-                    },
+        level_values: dict[int, dict[str, float]] = {
+            level: {} for level in range(1, len(VIBE_LEVEL_QUANTILES) + 1)
+        }
+        for feature in FEATURES:
+            quantiles = VIBE_LEVEL_QUANTILE_OVERRIDES.get(feature, VIBE_LEVEL_QUANTILES)
+            thresholds = raw[feature].quantile(quantiles).tolist()
+            for level, threshold in enumerate(thresholds, start=1):
+                level_values[level][feature] = self._snap_to_step(
+                    feature, float(threshold)
                 )
+        return level_values
+
+    @staticmethod
+    def _coerce_vibe_level(value: object, name: str = "Vibe level") -> int:
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+            raise ValueError(f"{name} must be an integer from 1 to 5")
+        level = int(value)
+        if level < 1 or level > 5:
+            raise ValueError(f"{name} must be between 1 and 5")
+        return level
+
+    def vibe_level_values(self, level: int) -> dict[str, float]:
+        """Return the mapped raw values for one 1-5 level on every feature."""
+        normalized = self._coerce_vibe_level(level)
+        return {
+            feature: self._vibe_level_values[normalized][feature] for feature in FEATURES
+        }
+
+    def features_from_vibe_levels(
+        self, levels: Mapping[str, int] | Sequence[int]
+    ) -> dict[str, float]:
+        """Translate one 1-5 choice per feature into raw training-feature values."""
+        if isinstance(levels, Mapping):
+            missing = [feature for feature in FEATURES if feature not in levels]
+            if missing:
+                raise ValueError(f"Missing vibe levels: {', '.join(missing)}")
+            raw_levels = {feature: levels[feature] for feature in FEATURES}
+        else:
+            try:
+                items = list(levels)
+            except TypeError as exc:
+                raise ValueError(
+                    "Vibe levels must be a mapping or a sequence of ten integers"
+                ) from exc
+            if len(items) != len(FEATURES):
+                raise ValueError(f"Expected {len(FEATURES)} vibe levels, got {len(items)}")
+            raw_levels = dict(zip(FEATURES, items))
+
+        normalized = {
+            feature: self._coerce_vibe_level(
+                raw_levels[feature], f"Vibe level for {feature}"
             )
-        return presets
-
-    def vibe_presets(self) -> list[VibePreset]:
-        """Return the preset starting points in display order."""
-        return list(self._vibe_presets)
-
-    def default_vibe_preset_key(self) -> str:
-        return "median"
-
-    def vibe_preset(self, key: str) -> VibePreset:
-        try:
-            return self._vibe_presets_by_key[key]
-        except KeyError as exc:
-            raise ValueError(f"Unknown vibe preset: {key}") from exc
-
-    def vibe_preset_values(self, key: str) -> dict[str, float]:
-        """Return raw feature values for a preset, in canonical feature order."""
-        preset = self.vibe_preset(key)
-        return {feature: preset.values[feature] for feature in FEATURES}
+            for feature in FEATURES
+        }
+        return {
+            feature: self._vibe_level_values[normalized[feature]][feature]
+            for feature in FEATURES
+        }
 
     @staticmethod
     def _feature_vector(features: Mapping[str, float] | Sequence[float]) -> np.ndarray:

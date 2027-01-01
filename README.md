@@ -44,9 +44,9 @@ uv run streamlit run streamlit_app.py
 What it does:
 
 1. **Find by song** (seed-based): pick 1–5 songs you like and choose K-Means, Hierarchical (Ward), DBSCAN, or **Compare all three**. The picked songs become a taste vector (mean of their scaled audio features); the model assigns it to a cluster and recommends same-cluster songs ranked by cosine similarity.
-2. **Build a vibe** (feature-based): no seed song is needed. Pick a plain-language vibe: **Everyday mix** (library median), **High-voltage**, **Quiet focus**, **Feel-good groove**, **Warm acoustic**, **Long instrumental flow**, or **Spoken word & live** (K-Means cluster centers). Each choice is described in everyday words, with the training group's common genres as context. An optional collapsed expander lets advanced users fine-tune the ten exact training features; picking another vibe resets those sliders. The resulting raw profile goes through the frozen training `StandardScaler`, is assigned to the nearest real cluster centroid, and songs in that cluster are ranked by cosine similarity to the chosen profile. DBSCAN has no prediction step for new points, so it uses the nearest dense group and says so.
-3. **What your vibe means in the data** at the bottom of the vibe page translates the last submitted profile into all ten training features, showing each value, what it captures, the library median, the starting preset, and whether fine-tuning was used.
-4. Press **Get playlist** / **Build my playlist** to compute recommendations. Changing songs, vibes, fine-tune sliders, model, length or diversity does not rebuild anything until you press the button.
+2. **Build a vibe** (feature-based): no seed song is needed. Rate each of the ten training features on a **1–5 scale**, with plain-language meanings for every level (for example Mood: 1 Dark → 5 Euphoric; Energy: 1 Calm → 5 Intense; Vocals: 1 Vocals → 5 Instrumental). Behind the scenes, each rating maps to a percentile of that feature's training distribution: 1 = 1st percentile, 2 = 25th, 3 = median, 4 = 75th, 5 = 99th, rounded to clean steps. Features where most songs sit at one end (instrumentalness and speechiness) use wider percentile spacing so all five levels land on distinct values. The ten mapped values go through the frozen training `StandardScaler`, are assigned to the nearest real cluster centroid, and songs in that cluster are ranked by cosine similarity to the chosen profile. DBSCAN has no prediction step for new points, so it uses the nearest dense group and says so.
+3. **What your 1–5 choices mean in the data** at the bottom of the vibe page translates the last submitted ratings into all ten training features, showing the chosen level and word, what each feature captures, the mapped raw value, and the library median.
+4. Press **Get playlist** / **Build my playlist** to compute recommendations. Changing songs, 1–5 ratings, model, length or diversity does not rebuild anything until you press the button.
 5. Choose a recommended track to preview. Switching previews reuses the saved playlist without recalculating it, and plays through the **official Spotify embed** keyed by the row's `track_id`; **YouTube search** opens the full song.
 6. The two modes keep their own last submitted playlist when you switch between them.
 
@@ -65,7 +65,7 @@ model/                            Fitted models and preprocessor (inference arti
   models.joblib                   K-Means, Ward and DBSCAN bundle
   preprocessor.joblib             StandardScaler, plot PCA, feature order
 src/is_assignment/
-  config.py                       Paths, features, vibe controls, constants
+  config.py                       Paths, features, 1–5 vibe scales, constants
   data.py                         Cleaning, frozen sample, shared preprocessor
   benchmark.py                    Fit/evaluate all models, build artifacts
   recommend.py                    Seed-based and vibe-based matching logic

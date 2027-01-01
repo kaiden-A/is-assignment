@@ -34,12 +34,8 @@ def _switch_mode(at: AppTest, mode: str):
     ).set_value(mode).run()
 
 
-def _vibe_slider(at: AppTest, label: str):
-    return next(box for box in at.slider if box.label == label)
-
-
-def _vibe_picker(at: AppTest):
-    return next(picker for picker in at.pills if picker.label == "Pick a vibe")
+def _vibe_scale(at: AppTest, label: str):
+    return next(box for box in at.segmented_control if box.label == label)
 
 
 def test_initial_load_waits_for_submit() -> None:
@@ -120,131 +116,137 @@ def test_empty_selection_shows_warning_and_no_player() -> None:
     assert "last_request" not in at.session_state
 
 
-def test_vibe_page_loads_with_plain_language_vibes_and_waits_for_submit() -> None:
+def test_vibe_page_shows_ten_one_to_five_scales_and_waits_for_submit() -> None:
     at = AppTest.from_file(APP_FILE, default_timeout=90).run()
     _switch_mode(at, "vibe")
     assert not at.exception
 
-    picker = _vibe_picker(at)
-    assert picker.value == "median"
-    assert picker.options == [
-        "Everyday mix",
-        "High-voltage",
-        "Quiet focus",
-        "Feel-good groove",
-        "Warm acoustic",
-        "Long instrumental flow",
-        "Spoken word & live",
-    ]
-    assert any("Everyday mix" in block.value for block in at.markdown)
-    assert any(
-        "Balanced and easy-going" in block.value for block in at.markdown
-    )
-
-    # The precise feature sliders still exist, but only inside the optional
-    # fine-tune expander. Playlist length is the first visible slider.
-    labels = [box.label for box in at.slider]
-    assert labels == [
-        "Playlist length",
-        "Mood (valence)",
+    feature_labels = [
+        "Mood",
         "Energy",
-        "Danceability",
-        "Tempo (BPM)",
-        "Acousticness",
-        "Instrumentalness",
-        "Speechiness",
-        "Liveness",
-        "Loudness (dB)",
-        "Track length (min)",
+        "Dance feel",
+        "Pace",
+        "Loudness",
+        "Acoustic feel",
+        "Vocals",
+        "Spoken word",
+        "Live feel",
+        "Track length",
     ]
-    assert any(
-        expander.label == "03 · Fine-tune the exact features (optional)"
-        for expander in at.expander
-    )
+    controls = {box.label: box for box in at.segmented_control}
+    assert set(controls) == {"Discovery mode", *feature_labels}
+    for label in feature_labels:
+        assert controls[label].value == 3
+        assert controls[label].options == ["1", "2", "3", "4", "5"]
+
+    # Every feature explains what its five numbers mean.
+    assert any("<b>1</b> Dark" in block.value for block in at.markdown)
+    assert any("<b>5</b> Euphoric" in block.value for block in at.markdown)
+    assert any("<b>5</b> Spoken word" in block.value for block in at.markdown)
+    assert any('3 / 5 · Balanced' in block.value for block in at.markdown)
+
+    # Only the playlist length slider remains; there are no preset pills.
+    assert [box.label for box in at.slider] == ["Playlist length"]
     assert len(at.selectbox) == 1
+    assert len(at.pills) == 0
     assert len(at.multiselect) == 0
     assert _vibe_submit(at).label == "Build my playlist"
     assert len(at.get("iframe")) == 0
     assert len(at.tabs) == 0
-    assert any("Pick a vibe and press" in block.value for block in at.markdown)
+    assert not any(
+        "Showing your last submitted vibe" in caption.value for caption in at.caption
+    )
     assert any(
-        "What your vibe means in the data" in block.value for block in at.markdown
+        "Set each sound from 1 to 5 and press" in block.value for block in at.markdown
+    )
+    assert any(
+        "What your 1–5 choices mean in the data" in block.value for block in at.markdown
     )
     assert any(
         "Build a playlist above and this table will show" in block.value
         for block in at.markdown
     )
-    assert not any("Training feature" in frame.value.columns for frame in at.dataframe)
-
-
-def test_choosing_a_vibe_updates_the_description_and_reset_sliders() -> None:
-    at = AppTest.from_file(APP_FILE, default_timeout=90).run()
-    _switch_mode(at, "vibe")
-    before = {box.label: box.value for box in at.slider}
-
-    _vibe_picker(at).set_value("kmeans:1").run()
-    assert not at.exception
-    after = {box.label: box.value for box in at.slider}
-
-    assert after["Acousticness"] == 0.85
-    assert after["Instrumentalness"] == 0.78
-    assert after["Energy"] == 0.18
-    assert after["Energy"] != before["Energy"]
-    assert after["Mood (valence)"] != before["Mood (valence)"]
-    assert len(at.tabs) == 0
-    assert any("Quiet focus" in block.value for block in at.markdown)
-    assert any("Soft, acoustic and mostly instrumental" in block.value for block in at.markdown)
-    assert any(
-        "Common genres in this training group: sleep, new-age, classical" in block.value
-        for block in at.markdown
+    assert not any(
+        "Your choice (1–5)" in frame.value.columns for frame in at.dataframe
     )
-    assert not any("sleep (13%)" in block.value for block in at.markdown)
 
 
-def test_building_a_vibe_playlist_uses_the_submitted_sliders_and_shows_data_at_bottom() -> None:
+def test_changing_a_one_to_five_scale_updates_its_interpretation_without_building() -> None:
     at = AppTest.from_file(APP_FILE, default_timeout=90).run()
     _switch_mode(at, "vibe")
 
-    _vibe_picker(at).set_value("kmeans:1").run()
-    _vibe_slider(at, "Energy").set_value(0.95)
+    _vibe_scale(at, "Mood").set_value(4).run()
+    _vibe_scale(at, "Energy").set_value(5).run()
+    _vibe_scale(at, "Vocals").set_value(1).run()
+    assert not at.exception
+
+    assert _vibe_scale(at, "Mood").value == 4
+    assert _vibe_scale(at, "Energy").value == 5
+    assert _vibe_scale(at, "Vocals").value == 1
+    assert any("4 / 5 · Bright" in block.value for block in at.markdown)
+    assert any("5 / 5 · Intense" in block.value for block in at.markdown)
+    assert any("1 / 5 · Vocals" in block.value for block in at.markdown)
+    assert at.session_state["vibe_level_valence"] == 4
+    assert at.session_state["vibe_level_energy"] == 5
+    assert len(at.tabs) == 0
+    assert len(at.get("iframe")) == 0
+    assert not any(
+        "Showing your last submitted vibe" in caption.value for caption in at.caption
+    )
+
+
+def test_building_a_vibe_maps_each_choice_into_training_data_at_bottom() -> None:
+    at = AppTest.from_file(APP_FILE, default_timeout=90).run()
+    _switch_mode(at, "vibe")
+
+    _vibe_scale(at, "Mood").set_value(4).run()
+    _vibe_scale(at, "Energy").set_value(5).run()
     _vibe_submit(at).click().run()
     assert not at.exception
 
     request = at.session_state["last_vibe_request"]
-    assert request["preset_key"] == "kmeans:1"
-    assert request["customized"] is True
-    assert request["features"]["energy"] == 0.95
-    assert request["features"]["acousticness"] == 0.85
+    assert request["levels"]["valence"] == 4
+    assert request["levels"]["energy"] == 5
+    assert request["levels"]["loudness"] == 3
+    assert request["features"]["valence"] == 0.68
+    assert request["features"]["energy"] == 0.99
+    assert request["features"]["acousticness"] == 0.19
+    assert request["features"]["loudness"] == -7.0
+
     result = at.session_state["last_vibe_results"]["kmeans"]
     assert len(result.recommendations) == 10
     assert len(at.tabs) == 0
     assert len(at.get("iframe")) == 1
     assert "open.spotify.com/embed/track/" in at.get("iframe")[0].proto.src
     assert any("Showing your last submitted vibe" in caption.value for caption in at.caption)
-    assert any("Fine-tuned" in block.value for block in at.markdown)
     assert not any("The seed songs are excluded" in caption.value for caption in at.caption)
 
     # Recommendation table + bottom translation table + benchmark table.
     assert len(at.dataframe) == 3
     data_table = next(
-        frame.value for frame in at.dataframe if "Training feature" in frame.value.columns
+        frame.value
+        for frame in at.dataframe
+        if "Your choice (1–5)" in frame.value.columns
     )
     assert list(data_table.columns) == [
+        "Your choice (1–5)",
         "Training feature",
         "What it captures",
-        "Your value",
+        "Mapped value",
         "Library median",
     ]
     rows = data_table.set_index("Training feature")
-    assert rows.loc["Energy", "Your value"] == "0.95"
-    assert rows.loc["Acousticness", "Your value"] == "0.85"
-    assert rows.loc["Energy", "What it captures"] == "How calm or intense it feels"
-    assert rows.loc["Loudness (dB)", "Your value"] == "-21.5"
     assert len(rows) == 10
-    assert any(
-        "Some values were changed with the optional fine-tune sliders." in block.value
-        for block in at.markdown
-    )
+    assert rows.loc["Mood (valence)", "Your choice (1–5)"] == "4 — Bright"
+    assert rows.loc["Mood (valence)", "Mapped value"] == "0.68"
+    assert rows.loc["Energy", "Your choice (1–5)"] == "5 — Intense"
+    assert rows.loc["Energy", "Mapped value"] == "0.99"
+    assert rows.loc["Energy", "What it captures"] == "How calm or intense it feels"
+    assert rows.loc["Loudness (dB)", "Your choice (1–5)"] == "3 — Balanced"
+    assert rows.loc["Loudness (dB)", "Mapped value"] == "-7.0"
+    assert rows.loc["Acousticness", "Mapped value"] == "0.19"
+    assert any("1 = 1st percentile" in block.value for block in at.markdown)
+    assert any("5 = 99th percentile" in block.value for block in at.markdown)
 
 
 def test_vibe_compare_all_and_dbscan_note() -> None:
@@ -258,11 +260,10 @@ def test_vibe_compare_all_and_dbscan_note() -> None:
     assert [tab.label for tab in at.tabs] == ["K-Means", "Ward", "DBSCAN"]
     results = at.session_state["last_vibe_results"]
     assert results["dbscan"].fallback_used is True
-    assert at.session_state["last_vibe_request"]["customized"] is False
+    assert at.session_state["last_vibe_request"]["levels"] == {
+        feature: 3 for feature in at.session_state["last_vibe_request"]["levels"]
+    }
     assert any("nearest dense group" in warning.value for warning in at.warning)
-    assert any(
-        "No exact-feature sliders were changed." in block.value for block in at.markdown
-    )
     # Three recommendation tables + the translation table + benchmark table.
     assert len(at.dataframe) == 5
 

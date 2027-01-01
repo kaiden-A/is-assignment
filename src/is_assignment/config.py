@@ -55,32 +55,72 @@ KMEANS_K_RANGE = list(range(2, 11))
 DBSCAN_EPS_CANDIDATES = [1.0, 1.3, 1.5, 1.8, 2.0]
 DBSCAN_MIN_SAMPLES_CANDIDATES = [5, 10, 15]
 
-# "Build a vibe" controls. The slider bounds cover the practical 1st-99th
-# percentile range of the training sample; all ten values are still passed
-# through the frozen training scaler before any matching happens.
-VIBE_FEATURE_GROUPS = [
-    ("Mood & motion", ["valence", "energy", "danceability", "tempo"]),
-    ("Texture", ["acousticness", "instrumentalness", "speechiness", "liveness"]),
-    ("Level & length", ["loudness", "duration_min"]),
+# "Build a vibe" uses one 1-5 scale per training feature. Each level maps
+# to a percentile of that feature's distribution in the training sample:
+# 1 = 1st percentile, 2 = 25th, 3 = median, 4 = 75th, 5 = 99th.
+VIBE_LEVEL_QUANTILES = [0.01, 0.25, 0.50, 0.75, 0.99]
+# Instrumentalness and speechiness are heavily zero-inflated, so the default
+# percentiles would map several levels to the same value. Wider percentile
+# spacing keeps every 1-5 step on a distinct, meaningful raw value.
+VIBE_LEVEL_QUANTILE_OVERRIDES = {
+    "instrumentalness": [0.25, 0.72, 0.80, 0.90, 0.98],
+    "speechiness": [0.30, 0.60, 0.80, 0.93, 0.99],
+}
+VIBE_FEATURE_COLUMNS = [
+    ("Feel", ["valence", "energy", "danceability", "tempo", "loudness"]),
+    (
+        "Sound & shape",
+        ["acousticness", "instrumentalness", "speechiness", "liveness", "duration_min"],
+    ),
 ]
+VIBE_FEATURE_SCALES = {
+    "valence": {
+        "label": "Mood",
+        "levels": ["Dark", "Somber", "Balanced", "Bright", "Euphoric"],
+    },
+    "energy": {
+        "label": "Energy",
+        "levels": ["Calm", "Gentle", "Balanced", "Energetic", "Intense"],
+    },
+    "danceability": {
+        "label": "Dance feel",
+        "levels": ["Still", "Subtle", "Balanced", "Groovy", "Dance-floor"],
+    },
+    "tempo": {
+        "label": "Pace",
+        "levels": ["Very slow", "Slow", "Medium", "Fast", "Very fast"],
+    },
+    "loudness": {
+        "label": "Loudness",
+        "levels": ["Very quiet", "Quiet", "Balanced", "Loud", "Very loud"],
+    },
+    "acousticness": {
+        "label": "Acoustic feel",
+        "levels": ["Produced", "Mostly produced", "Balanced", "Mostly acoustic", "Acoustic"],
+    },
+    "instrumentalness": {
+        "label": "Vocals",
+        "levels": ["Vocals", "Mostly vocals", "Mixed", "Mostly instrumental", "Instrumental"],
+    },
+    "speechiness": {
+        "label": "Spoken word",
+        "levels": ["Sung", "Mostly sung", "Some spoken", "Talky", "Spoken word"],
+    },
+    "liveness": {
+        "label": "Live feel",
+        "levels": ["Studio", "Mostly studio", "Balanced", "Live feel", "Concert"],
+    },
+    "duration_min": {
+        "label": "Track length",
+        "levels": ["Very short", "Short", "Medium", "Long", "Very long"],
+    },
+}
 VIBE_FEATURE_LABELS = {
     **FEATURE_LABELS,
     "valence": "Mood (valence)",
     "loudness": "Loudness (dB)",
     "tempo": "Tempo (BPM)",
     "duration_min": "Track length (min)",
-}
-VIBE_FEATURE_HELP = {
-    "valence": "Low values feel darker or more melancholic; high values feel brighter and more euphoric.",
-    "energy": "Perceived intensity and activity, from calm and gentle to intense and forceful.",
-    "danceability": "How suitable a track is for dancing, based on rhythm, beat strength and tempo.",
-    "tempo": "Estimated pace in beats per minute.",
-    "acousticness": "High values suggest acoustic instruments; low values suggest electric or produced sound.",
-    "instrumentalness": "High values suggest no vocals; low values suggest singing or speech.",
-    "speechiness": "High values are closer to spoken word. Most songs sit low on this scale.",
-    "liveness": "High values sound like a live performance; low values sound studio-made.",
-    "loudness": "Overall loudness in decibels. Tracks closer to 0 dB are louder; quieter tracks sit lower.",
-    "duration_min": "Track length in minutes.",
 }
 VIBE_FEATURE_DATA_NOTES = {
     "danceability": "How easy it is to move to",
@@ -94,39 +134,9 @@ VIBE_FEATURE_DATA_NOTES = {
     "tempo": "How fast it moves",
     "duration_min": "How long a track runs",
 }
-# Friendly public names for the presets, keyed by the data-generated
-# K-Means cluster label. Unknown labels fall back to a numbered vibe name.
-VIBE_PRESET_COPY = {
-    "High-energy, loud, low acousticness": (
-        "High-voltage",
-        "Loud, driving and intense, with a raw, electric edge.",
-    ),
-    "Instrumental, acoustic, quiet": (
-        "Quiet focus",
-        "Soft, acoustic and mostly instrumental. Good for reading, rest or deep focus.",
-    ),
-    "Upbeat, danceable, low instrumentalness": (
-        "Feel-good groove",
-        "Bright, upbeat and easy to move to.",
-    ),
-    "Acoustic, low energy": (
-        "Warm acoustic",
-        "Relaxed, organic and singer-songwriter friendly.",
-    ),
-    "Instrumental, long, low acousticness": (
-        "Long instrumental flow",
-        "Steady, produced and mostly instrumental, with room to stretch out.",
-    ),
-    "Spoken-word, live-sounding, slow": (
-        "Spoken word & live",
-        "Talk-heavy, stage-like and a little off the beaten path.",
-    ),
-}
-VIBE_MEDIAN_COPY = (
-    "Everyday mix",
-    "Balanced and easy-going, right in the middle of the library.",
-)
-VIBE_SLIDER_SPECS = {
+# Step ranges and display formats used when mapping percentile values to
+# clean numbers (for example, 0.5 dB steps for loudness).
+VIBE_VALUE_SPECS = {
     "valence": {"min": 0.0, "max": 1.0, "step": 0.01, "format": "%.2f"},
     "energy": {"min": 0.0, "max": 1.0, "step": 0.01, "format": "%.2f"},
     "danceability": {"min": 0.0, "max": 1.0, "step": 0.01, "format": "%.2f"},
